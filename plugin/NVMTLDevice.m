@@ -20,6 +20,7 @@
 #include <syslog.h>
 #include <notify.h>
 #include <mach-o/dyld.h>
+#include <glob.h>
 #include <unistd.h>
 #include <stdint.h>
 #include <vulkan/vulkan_core.h>
@@ -513,6 +514,7 @@ static void nvmtl_nmxvt_register(void)
         nvlog("nmxvt: AV1 and VP9 decoders %s in %s (%d)", st ? "NOT registered" : "REGISTERED", getprogname(), (int)st);
     });
 }
+static bool nvmtl_angle_chrome_family(void);
 static void nvmtl_nvencvt_register(bool decodersOnly)
 {
     static dispatch_once_t once;
@@ -538,6 +540,10 @@ static void nvmtl_nvencvt_register(bool decodersOnly)
         RegFn r = (RegFn)dlsym(h, entry);
         if (!r) { nvlog("nvencvt: %s has no %s", path, entry); return; }
         int rating = 1100;                           // above our own 1000, so the opt-in one wins where it is asked for
+        // Chromium 158's GPU process (ego lite 0.6.4) dies at start (SIGTRAP) in its HEVC decoder probe whenever
+        // libnvencvt's HEVC decoder is registered, whatever its rating; with only ours (libnvdec_hevc) it starts.
+        // libnvencvt still registers its encoders and its other decoders (VP9, AV1) there. An explicit setting wins.
+        if (nvmtl_angle_chrome_family()) setenv("NVENCVT_NO_HEVCDEC", "1", 0);
         const char *rv = getenv("NVMTL_NVENCVT_RATING");
         if (rv) { int v = atoi(rv); if (v > 0) rating = v; }
         int32_t st = r(rating);
@@ -697,6 +703,14 @@ static bool nvmtl_angle_chrome_family(void)
 
             snprintf(check_buf, sizeof(check_buf), "%s/Contents/Frameworks/libffmpeg.dylib", app_path);
             if (access(check_buf, F_OK) == 0) return true;
+
+            // Chromium-based browsers under their own name (ego lite, Vivaldi-style rebrands) ship "<Name> Framework"
+            // with Chromium's SwiftShader ICD in its Libraries and link ANGLE statically, so checks 1 and 3 miss them.
+            snprintf(check_buf, sizeof(check_buf), "%s/Contents/Frameworks/* Framework.framework/Libraries/vk_swiftshader_icd.json", app_path);
+            glob_t g = { 0 };
+            const bool chromium = glob(check_buf, GLOB_NOSORT, NULL, &g) == 0 && g.gl_pathc > 0;
+            globfree(&g);
+            if (chromium) return true;
         }
     }
 
